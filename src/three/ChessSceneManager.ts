@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type { Chess, Move, Square } from 'chess.js';
 import type { CameraPreset, PieceColor, PieceType } from '../types/chess';
 import {
@@ -36,11 +36,15 @@ interface ActivePiece {
   animProgress?: number;
   animDuration?: number;
   isKnightJump?: boolean;
+  isCaptureSlide?: boolean;
 }
 
 interface FadingCapture {
   group: THREE.Group;
+  startPos: THREE.Vector3;
+  endPos: THREE.Vector3;
   elapsed: number;
+  delay: number;
   duration: number;
 }
 
@@ -603,7 +607,7 @@ export class ChessSceneManager {
           const victim = this.piecesBySquare.get(captureSquare);
           if (victim) {
             this.piecesBySquare.delete(captureSquare);
-            this.queueCaptureFade(victim.group);
+            this.queueCaptureSlide(victim.group, movingPiece.group.position, victim.group.position);
           }
         }
 
@@ -627,8 +631,13 @@ export class ChessSceneManager {
         movingPiece.animFrom = movingPiece.group.position.clone();
         movingPiece.animTo = squareToWorld(toSq, new THREE.Vector3());
         movingPiece.animProgress = 0;
-        movingPiece.animDuration = this.visualState.reducedMotion ? 0.12 : 0.3;
+        movingPiece.animDuration = this.visualState.reducedMotion
+          ? 0.12
+          : lastMoveDetail.captured
+          ? 0.34
+          : 0.3;
         movingPiece.isKnightJump = movingPiece.type === 'n';
+        movingPiece.isCaptureSlide = Boolean(lastMoveDetail.captured) && movingPiece.type !== 'n';
         this.piecesBySquare.set(toSq, movingPiece);
 
         // Handle castling rook companion glide
@@ -645,6 +654,7 @@ export class ChessSceneManager {
             rookPiece.animProgress = 0;
             rookPiece.animDuration = this.visualState.reducedMotion ? 0.12 : 0.34;
             rookPiece.isKnightJump = false;
+            rookPiece.isCaptureSlide = false;
             this.piecesBySquare.set(rookTo, rookPiece);
           }
         }
@@ -654,7 +664,8 @@ export class ChessSceneManager {
       }
     }
 
-    // Full board reconciliation (initial load, undo, new game)
+    // Full board reconciliation (initial load, undo, review, new game)
+    this.clearFadingCaptures();
     this.piecesBySquare.forEach((p) => this.scene.remove(p.group));
     this.piecesBySquare.clear();
 
@@ -679,15 +690,48 @@ export class ChessSceneManager {
     this.requestRender();
   }
 
-  private queueCaptureFade(group: THREE.Group) {
+  private clearFadingCaptures() {
+    for (const cap of this.fadingCaptures) {
+      this.scene.remove(cap.group);
+    }
+    this.fadingCaptures.length = 0;
+  }
+
+  private queueCaptureSlide(
+    group: THREE.Group,
+    attackerFrom: THREE.Vector3,
+    victimPos: THREE.Vector3
+  ) {
     if (this.visualState.reducedMotion) {
       this.scene.remove(group);
       return;
     }
+
+    const startPos = victimPos.clone();
+    // Slide gracefully outward along the strike vector toward the nearest board edge
+    const dir = new THREE.Vector3().subVectors(victimPos, attackerFrom);
+    dir.y = 0;
+    if (dir.lengthSq() < 0.001) {
+      dir.set(victimPos.x >= 0 ? 1 : -1, 0, 0);
+    } else {
+      dir.normalize();
+    }
+
+    // Add subtle lateral bias toward the closest side edge so pieces clear the board naturally
+    const sideBias = victimPos.x >= 0 ? 0.65 : -0.65;
+    const endPos = new THREE.Vector3(
+      startPos.x + dir.x * 1.45 + sideBias,
+      0.03,
+      startPos.z + dir.z * 1.15
+    );
+
     this.fadingCaptures.push({
       group,
+      startPos,
+      endPos,
       elapsed: 0,
-      duration: 0.24,
+      delay: 0.14,
+      duration: 0.42,
     });
   }
 
@@ -920,11 +964,16 @@ export class ChessSceneManager {
             piece.animFrom = undefined;
             piece.animTo = undefined;
             piece.animProgress = undefined;
+            piece.isCaptureSlide = false;
           } else {
             const t = piece.animProgress;
             const eased = 1 - Math.pow(1 - t, 3);
             piece.group.position.lerpVectors(piece.animFrom, piece.animTo, eased);
-            const arcHeight = piece.isKnightJump ? 0.65 : 0.24;
+            const arcHeight = piece.isKnightJump
+              ? 0.65
+              : piece.isCaptureSlide
+              ? 0.05
+              : 0.22;
             piece.group.position.y += Math.sin(t * Math.PI) * arcHeight;
             needsAnotherFrame = true;
           }
@@ -945,14 +994,25 @@ export class ChessSceneManager {
         }
       });
 
-      // 3. Fading captures
+      // 3. Smooth sliding captures
       for (let i = this.fadingCaptures.length - 1; i >= 0; i--) {
         const cap = this.fadingCaptures[i];
         cap.elapsed += delta;
-        const progress = Math.min(cap.elapsed / cap.duration, 1);
-        const s = 1 - progress;
-        cap.group.scale.setScalar(Math.max(s, 0.01));
-        cap.group.position.y = progress * 0.45;
+        if (cap.elapsed < cap.delay) {
+          needsAnotherFrame = true;
+          continue;
+        }
+        const activeTime = cap.elapsed - cap.delay;
+        const progress = Math.min(activeTime / cap.duration, 1);
+        const eased = 1 - Math.pow(1 - progress, 3);
+
+        cap.group.position.lerpVectors(cap.startPos, cap.endPos, eased);
+        // Subtle low-profile hover while sliding out, then settle & scale away cleanly
+        cap.group.position.y += Math.sin(progress * Math.PI) * 0.08;
+        const shrinkPhase = progress > 0.65 ? (progress - 0.65) / 0.35 : 0;
+        const scale = 1 - shrinkPhase * shrinkPhase;
+        cap.group.scale.setScalar(Math.max(scale, 0.01));
+
         if (progress >= 1) {
           this.scene.remove(cap.group);
           this.fadingCaptures.splice(i, 1);
