@@ -6,6 +6,7 @@ export type PieceType = PieceSymbol; // 'p' | 'n' | 'b' | 'r' | 'q' | 'k'
 export type PlayMode = 'vs-computer' | 'user-vs-user';
 export type Difficulty = 'casual' | 'club' | 'master';
 export type CameraPreset = 'white' | 'black' | 'top' | 'angle';
+export type MoveTimerMode = 'stopwatch' | '30s' | '60s';
 
 export type GameStatus =
   | 'active'
@@ -13,7 +14,8 @@ export type GameStatus =
   | 'checkmate'
   | 'stalemate'
   | 'draw'
-  | 'resigned';
+  | 'resigned'
+  | 'timeout';
 
 export interface ScoreboardData {
   wins: number;
@@ -37,6 +39,7 @@ export interface MoveRecord {
   from: Square;
   to: Square;
   captured?: PieceType;
+  fen: string;
 }
 
 export interface PendingPromotion {
@@ -47,7 +50,7 @@ export interface PendingPromotion {
 
 export interface GameResult {
   outcome: 'win' | 'loss' | 'draw';
-  reason: 'checkmate' | 'stalemate' | 'draw' | 'resignation';
+  reason: 'checkmate' | 'stalemate' | 'draw' | 'resignation' | 'timeout';
   winner: PieceColor | 'draw';
   materialDiff: number;
 }

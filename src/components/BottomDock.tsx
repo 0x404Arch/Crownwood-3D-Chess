@@ -1,7 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   RotateCcw,
   SlidersHorizontal,
   Volume2,
@@ -15,6 +19,7 @@ import type {
   Difficulty,
   MaterialEvaluation,
   MoveRecord,
+  MoveTimerMode,
   PieceColor,
   PieceType,
   PlayMode,
@@ -30,12 +35,15 @@ interface BottomDockProps {
   playMode: PlayMode;
   difficulty: Difficulty;
   playerColor: PieceColor;
-  onNewGame: (side: PieceColor, difficulty: Difficulty) => void;
+  timerMode: MoveTimerMode;
+  onNewGame: (side: PieceColor, difficulty: Difficulty, timerMode: MoveTimerMode) => void;
   onResign: () => void;
   onResetScoreboard: () => void;
   isGameOver: boolean;
   moves: MoveRecord[];
   material: MaterialEvaluation;
+  reviewPly: number | null;
+  onSelectReviewPly: (ply: number | null) => void;
 }
 
 const PIECE_GLYPH: Record<PieceType, string> = {
@@ -59,18 +67,36 @@ export function BottomDock({
   playMode,
   difficulty,
   playerColor,
+  timerMode,
   onNewGame,
   onResign,
   onResetScoreboard,
   isGameOver,
   moves,
   material,
+  reviewPly,
+  onSelectReviewPly,
 }: BottomDockProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [activeDrawer, setActiveDrawer] = useState<DrawerTab>('none');
   const [draftDifficulty, setDraftDifficulty] = useState<Difficulty>(difficulty);
   const [draftSide, setDraftSide] = useState<PieceColor>(playerColor);
+  const [draftTimerMode, setDraftTimerMode] = useState<MoveTimerMode>(timerMode);
   const [comingSoonHint, setComingSoonHint] = useState(false);
+  const moveListScrollRef = useRef<HTMLDivElement | null>(null);
+  const activeMoveBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  const activePly = reviewPly ?? moves.length;
+  const isReviewing = reviewPly !== null && reviewPly < moves.length;
+
+  useEffect(() => {
+    if (activeDrawer !== 'moves') return;
+    if (activeMoveBtnRef.current) {
+      activeMoveBtnRef.current.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    } else if (moveListScrollRef.current) {
+      moveListScrollRef.current.scrollTop = moveListScrollRef.current.scrollHeight;
+    }
+  }, [activeDrawer, activePly, moves.length]);
 
   const toggleDrawer = (tab: Exclude<DrawerTab, 'none'>) => {
     setActiveDrawer((prev) => {
@@ -78,19 +104,24 @@ export function BottomDock({
       if (tab === 'setup') {
         setDraftDifficulty(difficulty);
         setDraftSide(playerColor);
+        setDraftTimerMode(timerMode);
         setComingSoonHint(false);
       }
       return tab;
     });
   };
 
-  // Group moves into pairs [white, black]
-  const movePairs: { num: number; white?: MoveRecord; black?: MoveRecord }[] = [];
+  // Group moves into pairs [white, black] with 1-based ply indices
+  const movePairs: {
+    num: number;
+    white?: { record: MoveRecord; ply: number };
+    black?: { record: MoveRecord; ply: number };
+  }[] = [];
   for (let i = 0; i < moves.length; i += 2) {
     movePairs.push({
       num: Math.floor(i / 2) + 1,
-      white: moves[i],
-      black: moves[i + 1],
+      white: { record: moves[i], ply: i + 1 },
+      black: moves[i + 1] ? { record: moves[i + 1], ply: i + 2 } : undefined,
     });
   }
 
@@ -101,13 +132,30 @@ export function BottomDock({
         <div className="pointer-events-auto mb-2.5 w-full max-w-lg rounded-xl border border-white/10 bg-[#181614]/96 p-4 shadow-2xl">
           {activeDrawer === 'moves' ? (
             <div className="space-y-3">
-              <div className="flex items-center justify-between border-b border-white/10 pb-2">
-                <h2 className="text-sm font-semibold text-[#f3efe8]">
-                  Move History & Captures
-                </h2>
-                <span className="font-mono text-xs tabular-nums text-[#9c9489]">
-                  {moves.length} {moves.length === 1 ? 'ply' : 'plies'}
-                </span>
+              <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-[#f3efe8]">
+                    Move History
+                  </h2>
+                  <p className="text-[11px] text-[#8e867c]">
+                    {isReviewing
+                      ? `Inspecting ply ${activePly} of ${moves.length}`
+                      : 'Tap any move to review the board'}
+                  </p>
+                </div>
+                {isReviewing ? (
+                  <button
+                    type="button"
+                    onClick={() => onSelectReviewPly(null)}
+                    className="min-h-[36px] rounded-lg bg-[#d4a853] px-3 text-xs font-semibold text-[#121110] hover:bg-[#e1b763] transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    Back to Live
+                  </button>
+                ) : (
+                  <span className="font-mono text-xs tabular-nums text-[#9c9489]">
+                    {moves.length} {moves.length === 1 ? 'ply' : 'plies'}
+                  </span>
+                )}
               </div>
 
               {/* Captured pieces & material tallies */}
@@ -134,27 +182,124 @@ export function BottomDock({
                 </div>
               </div>
 
-              {/* Algebraic Move List */}
-              <div className="crownwood-scroll max-h-40 overflow-y-auto pr-1">
+              {/* Scrollable Interactive Algebraic Move List */}
+              <div
+                ref={moveListScrollRef}
+                className="crownwood-scroll max-h-44 overflow-y-auto pr-1 rounded-lg border border-white/5 bg-[#121110]/70 p-1.5"
+              >
                 {movePairs.length === 0 ? (
-                  <p className="py-4 text-center text-xs text-[#8e867c]">
-                    Tap a White piece on the board to open the game.
+                  <p className="py-5 text-center text-xs text-[#8e867c]">
+                    Tap a piece on the board to record the first move.
                   </p>
                 ) : (
-                  <div className="grid grid-cols-1 gap-1 font-mono text-xs tabular-nums">
-                    {movePairs.map((pair) => (
-                      <div
-                        key={pair.num}
-                        className="grid grid-cols-[40px_1fr_1fr] items-center rounded px-2 py-1 odd:bg-white/[0.03]"
-                      >
-                        <span className="text-[#8e867c]">{pair.num}.</span>
-                        <span className="text-[#f3efe8]">{pair.white?.san ?? ''}</span>
-                        <span className="text-[#c8bfb4]">{pair.black?.san ?? ''}</span>
-                      </div>
-                    ))}
+                  <div className="grid grid-cols-1 gap-0.5 font-mono text-xs tabular-nums">
+                    {movePairs.map((pair) => {
+                      const whiteActive = pair.white?.ply === activePly;
+                      const blackActive = pair.black?.ply === activePly;
+
+                      return (
+                        <div
+                          key={pair.num}
+                          className="grid grid-cols-[36px_1fr_1fr] items-center gap-1 rounded px-1.5 py-0.5 odd:bg-white/[0.02]"
+                        >
+                          <span className="text-[#8e867c] select-none">{pair.num}.</span>
+
+                          {pair.white ? (
+                            <button
+                              ref={whiteActive ? activeMoveBtnRef : undefined}
+                              type="button"
+                              onClick={() =>
+                                onSelectReviewPly(
+                                  pair.white!.ply === moves.length ? null : pair.white!.ply
+                                )
+                              }
+                              className={`min-h-[34px] text-left rounded px-2 transition-colors cursor-pointer whitespace-nowrap ${
+                                whiteActive
+                                  ? 'bg-[#d4a853]/20 text-[#d4a853] font-semibold border border-[#d4a853]/40'
+                                  : 'text-[#f3efe8] hover:bg-white/10 border border-transparent'
+                              }`}
+                            >
+                              {pair.white.record.san}
+                            </button>
+                          ) : (
+                            <span />
+                          )}
+
+                          {pair.black ? (
+                            <button
+                              ref={blackActive ? activeMoveBtnRef : undefined}
+                              type="button"
+                              onClick={() =>
+                                onSelectReviewPly(
+                                  pair.black!.ply === moves.length ? null : pair.black!.ply
+                                )
+                              }
+                              className={`min-h-[34px] text-left rounded px-2 transition-colors cursor-pointer whitespace-nowrap ${
+                                blackActive
+                                  ? 'bg-[#d4a853]/20 text-[#d4a853] font-semibold border border-[#d4a853]/40'
+                                  : 'text-[#c8bfb4] hover:bg-white/10 border border-transparent'
+                              }`}
+                            >
+                              {pair.black.record.san}
+                            </button>
+                          ) : (
+                            <span />
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
+
+              {/* Step-by-Step History Review Controls */}
+              {moves.length > 0 && (
+                <div className="grid grid-cols-4 gap-1.5 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => onSelectReviewPly(0)}
+                    disabled={activePly === 0}
+                    title="Jump to starting position"
+                    aria-label="Jump to starting position"
+                    className="min-h-[40px] flex items-center justify-center rounded-lg border border-white/10 bg-[#121110] text-[#c8bfb4] hover:text-[#f3efe8] hover:bg-white/5 disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                  >
+                    <ChevronsLeft className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSelectReviewPly(Math.max(0, activePly - 1))}
+                    disabled={activePly <= 0}
+                    title="Previous move"
+                    aria-label="Previous move"
+                    className="min-h-[40px] flex items-center justify-center rounded-lg border border-white/10 bg-[#121110] text-[#c8bfb4] hover:text-[#f3efe8] hover:bg-white/5 disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = activePly + 1;
+                      onSelectReviewPly(next >= moves.length ? null : next);
+                    }}
+                    disabled={activePly >= moves.length}
+                    title="Next move"
+                    aria-label="Next move"
+                    className="min-h-[40px] flex items-center justify-center rounded-lg border border-white/10 bg-[#121110] text-[#c8bfb4] hover:text-[#f3efe8] hover:bg-white/5 disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSelectReviewPly(null)}
+                    disabled={!isReviewing}
+                    title="Return to live board"
+                    aria-label="Return to live board"
+                    className="min-h-[40px] flex items-center justify-center rounded-lg border border-white/10 bg-[#121110] text-[#c8bfb4] hover:text-[#f3efe8] hover:bg-white/5 disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                  >
+                    <ChevronsRight className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             <div className="space-y-4">
@@ -248,12 +393,41 @@ export function BottomDock({
                 </div>
               </div>
 
+              {/* Move Timer */}
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-[#b5ada2]">
+                  Move Timer
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: 'stopwatch', label: 'Stopwatch' },
+                      { id: '30s', label: '30s Limit' },
+                      { id: '60s', label: '60s Limit' },
+                    ] as { id: MoveTimerMode; label: string }[]
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setDraftTimerMode(opt.id)}
+                      className={`min-h-[44px] rounded-lg border px-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                        draftTimerMode === opt.id
+                          ? 'border-[#d4a853] bg-[#d4a853]/15 text-[#f3efe8]'
+                          : 'border-white/10 bg-[#121110] text-[#a8a095] hover:text-[#f3efe8]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               {/* Primary Actions */}
               <div className="flex items-center gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => {
-                    onNewGame(draftSide, draftDifficulty);
+                    onNewGame(draftSide, draftDifficulty, draftTimerMode);
                     setActiveDrawer('none');
                   }}
                   className="flex-1 min-h-[44px] rounded-lg bg-[#d4a853] px-4 text-xs font-semibold text-[#121110] hover:bg-[#e1b763] transition-colors cursor-pointer whitespace-nowrap"

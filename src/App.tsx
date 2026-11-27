@@ -12,6 +12,7 @@ import type {
   GameResult,
   GameStatus,
   MoveRecord,
+  MoveTimerMode,
   PendingPromotion,
   PieceColor,
   PieceType,
@@ -79,10 +80,14 @@ export default function App() {
   const [lastMoveDetail, setLastMoveDetail] = useState<Move | null>(null);
   const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
   const [moves, setMoves] = useState<MoveRecord[]>([]);
+  const [reviewPly, setReviewPly] = useState<number | null>(null);
   const [pendingPromotion, setPendingPromotion] = useState<PendingPromotion | null>(null);
   const [isComputerThinking, setIsComputerThinking] = useState(false);
 
   const [resigned, setResigned] = useState(false);
+  const [timedOut, setTimedOut] = useState(false);
+  const [timerMode, setTimerMode] = useState<MoveTimerMode>('stopwatch');
+  const [moveSeconds, setMoveSeconds] = useState(0);
   const [gameResult, setGameResult] = useState<GameResult | null>(null);
   const [showEndgameModal, setShowEndgameModal] = useState(false);
 
@@ -106,26 +111,47 @@ export default function App() {
 
   const chess = chessRef.current;
   const turn = chess.turn();
+  const isReviewing = reviewPly !== null && reviewPly < moves.length;
+
+  const displayChess = useMemo(() => {
+    void boardVersion;
+    if (!isReviewing || reviewPly === null) return chess;
+    if (reviewPly === 0) return new Chess();
+    const record = moves[reviewPly - 1];
+    return record ? new Chess(record.fen) : chess;
+  }, [boardVersion, chess, isReviewing, moves, reviewPly]);
+
+  const viewportSyncVersion = useMemo(
+    () => (isReviewing ? boardVersion * 1000 + (reviewPly ?? 0) + 1 : boardVersion),
+    [boardVersion, isReviewing, reviewPly]
+  );
+
   const material = useMemo(() => {
     void boardVersion;
-    return computeMaterialEvaluation(chess);
-  }, [chess, boardVersion]);
+    return computeMaterialEvaluation(displayChess);
+  }, [displayChess, boardVersion]);
 
   const status: GameStatus = useMemo(() => {
     void boardVersion;
     if (resigned) return 'resigned';
+    if (timedOut) return 'timeout';
     if (chess.isCheckmate()) return 'checkmate';
     if (chess.isStalemate()) return 'stalemate';
     if (chess.isDraw()) return 'draw';
     if (chess.inCheck()) return 'check';
     return 'active';
-  }, [chess, boardVersion, resigned]);
+  }, [chess, boardVersion, resigned, timedOut]);
 
-  const isGameOver = status === 'checkmate' || status === 'stalemate' || status === 'draw' || status === 'resigned';
+  const isGameOver =
+    status === 'checkmate' ||
+    status === 'stalemate' ||
+    status === 'draw' ||
+    status === 'resigned' ||
+    status === 'timeout';
 
   const legalTargets = useMemo(() => {
     void boardVersion;
-    if (!selectedSquare || isGameOver) return [];
+    if (!selectedSquare || isGameOver || isReviewing) return [];
     const verboseMoves = chess.moves({ square: selectedSquare, verbose: true });
     // Deduplicate promotion targets by destination square
     const seen = new Set<Square>();
@@ -136,29 +162,34 @@ export default function App() {
       list.push({ to: m.to, isCapture: Boolean(m.captured) });
     }
     return list;
-  }, [chess, selectedSquare, boardVersion, isGameOver]);
+  }, [chess, selectedSquare, boardVersion, isGameOver, isReviewing]);
 
   const checkSquare = useMemo(() => {
     void boardVersion;
-    if (!chess.inCheck()) return null;
-    return findKingSquare(chess, chess.turn());
-  }, [chess, boardVersion]);
+    if (!displayChess.inCheck()) return null;
+    return findKingSquare(displayChess, displayChess.turn());
+  }, [displayChess, boardVersion]);
 
   const lastMovePair = useMemo(() => {
+    if (isReviewing && reviewPly !== null) {
+      if (reviewPly === 0) return null;
+      const reviewed = moves[reviewPly - 1];
+      return reviewed ? { from: reviewed.from, to: reviewed.to } : null;
+    }
     if (moves.length === 0) return null;
     const last = moves[moves.length - 1];
     return { from: last.from, to: last.to };
-  }, [moves]);
+  }, [isReviewing, moves, reviewPly]);
 
   const visualState = useMemo(
     () => ({
-      selectedSquare,
+      selectedSquare: isReviewing ? null : selectedSquare,
       legalTargets,
       lastMove: lastMovePair,
       checkSquare,
       reducedMotion,
     }),
-    [selectedSquare, legalTargets, lastMovePair, checkSquare, reducedMotion]
+    [isReviewing, selectedSquare, legalTargets, lastMovePair, checkSquare, reducedMotion]
   );
 
   const finalizeMatchOutcome = useCallback(
@@ -251,6 +282,7 @@ export default function App() {
 
       setSelectedSquare(null);
       setPendingPromotion(null);
+      setReviewPly(null);
       setLastMoveDetail(moveObj);
       setMoves((prev) => [
         ...prev,
@@ -261,13 +293,17 @@ export default function App() {
           from: moveObj!.from,
           to: moveObj!.to,
           captured: moveObj!.captured,
+          fen: currentChess.fen(),
         },
       ]);
       setBoardVersion((v) => v + 1);
-      evaluatePostMove(moveObj);
+      const ended = evaluatePostMove(moveObj);
+      if (!ended) {
+        setMoveSeconds(timerMode === '30s' ? 30 : timerMode === '60s' ? 60 : 0);
+      }
       return true;
     },
-    [evaluatePostMove]
+    [evaluatePostMove, timerMode]
   );
 
   // Trigger Computer AI turn whenever it's the AI's turn in an active match
@@ -302,7 +338,7 @@ export default function App() {
 
   const handleSquareTap = useCallback(
     (square: Square) => {
-      if (isGameOver || isComputerThinking || pendingPromotion) return;
+      if (isGameOver || isComputerThinking || pendingPromotion || isReviewing) return;
       const currentChess = chessRef.current;
       if (currentChess.turn() !== playerColor) return;
 
@@ -343,7 +379,7 @@ export default function App() {
         setSelectedSquare(null);
       }
     },
-    [executeMove, isComputerThinking, isGameOver, pendingPromotion, playerColor, selectedSquare]
+    [executeMove, isComputerThinking, isGameOver, isReviewing, pendingPromotion, playerColor, selectedSquare]
   );
 
   const handleSelectPreset = useCallback((preset: CameraPreset) => {
@@ -351,8 +387,59 @@ export default function App() {
     setCameraPresetRequest((prev) => ({ preset, seq: prev.seq + 1 }));
   }, []);
 
+  // Reset move timer at the start of every turn
+  useEffect(() => {
+    if (isGameOver) return;
+    const initial = timerMode === '30s' ? 30 : timerMode === '60s' ? 60 : 0;
+    setMoveSeconds(initial);
+  }, [boardVersion, timerMode, isGameOver]);
+
+  // Tick move timer every second while match is active
+  useEffect(() => {
+    if (isGameOver || pendingPromotion) return;
+
+    const intervalId = window.setInterval(() => {
+      setMoveSeconds((prev) => {
+        if (timerMode === 'stopwatch') {
+          return prev + 1;
+        }
+        if (prev <= 1) {
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    return () => clearInterval(intervalId);
+  }, [isGameOver, pendingPromotion, timerMode, boardVersion]);
+
+  // Handle countdown expiration when in 30s or 60s limit mode
+  useEffect(() => {
+    if (timerMode === 'stopwatch' || isGameOver || moveSeconds > 0) return;
+    const currentTurn = chessRef.current.turn();
+    const diffForPlayer =
+      playerColor === 'w' ? material.advantage : -material.advantage;
+
+    if (aiTimerRef.current !== null) {
+      clearTimeout(aiTimerRef.current);
+      aiTimerRef.current = null;
+    }
+    setIsComputerThinking(false);
+    setSelectedSquare(null);
+    setPendingPromotion(null);
+    setTimedOut(true);
+
+    const playerLostOnTime = currentTurn === playerColor;
+    finalizeMatchOutcome({
+      outcome: playerLostOnTime ? 'loss' : 'win',
+      reason: 'timeout',
+      winner: currentTurn === 'w' ? 'b' : 'w',
+      materialDiff: diffForPlayer,
+    });
+  }, [finalizeMatchOutcome, isGameOver, material.advantage, moveSeconds, playerColor, timerMode]);
+
   const handleNewGame = useCallback(
-    (side: PieceColor, nextDifficulty: Difficulty) => {
+    (side: PieceColor, nextDifficulty: Difficulty, nextTimerMode: MoveTimerMode) => {
       if (aiTimerRef.current !== null) {
         clearTimeout(aiTimerRef.current);
         aiTimerRef.current = null;
@@ -362,12 +449,16 @@ export default function App() {
 
       setPlayerColor(side);
       setDifficulty(nextDifficulty);
+      setTimerMode(nextTimerMode);
+      setMoveSeconds(nextTimerMode === '30s' ? 30 : nextTimerMode === '60s' ? 60 : 0);
       setSelectedSquare(null);
       setPendingPromotion(null);
       setIsComputerThinking(false);
       setResigned(false);
+      setTimedOut(false);
       setGameResult(null);
       setShowEndgameModal(false);
+      setReviewPly(null);
       setLastMoveDetail(null);
       setMoves([]);
       setBoardVersion((v) => v + 1);
@@ -380,7 +471,7 @@ export default function App() {
   );
 
   const handleUndo = useCallback(() => {
-    if (isComputerThinking || isGameOver || moves.length === 0) return;
+    if (isComputerThinking || isGameOver || isReviewing || moves.length === 0) return;
     const currentChess = chessRef.current;
 
     // Undo Computer's reply + Player's last move (or 1 move if player hasn't received reply)
@@ -397,12 +488,13 @@ export default function App() {
     if (undoCount > 0) {
       setSelectedSquare(null);
       setPendingPromotion(null);
+      setReviewPly(null);
       setLastMoveDetail(null);
       setMoves((prev) => prev.slice(0, Math.max(0, prev.length - undoCount)));
       setBoardVersion((v) => v + 1);
       soundEngine.playSelect();
     }
-  }, [isComputerThinking, isGameOver, moves.length, playerColor]);
+  }, [isComputerThinking, isGameOver, isReviewing, moves.length, playerColor]);
 
   const handleResign = useCallback(() => {
     if (isGameOver) return;
@@ -439,9 +531,16 @@ export default function App() {
     saveScoreboard(DEFAULT_SCOREBOARD);
   }, []);
 
+  const handleSelectReviewPly = useCallback((ply: number | null) => {
+    setSelectedSquare(null);
+    setLastMoveDetail(null);
+    setReviewPly(ply);
+  }, []);
+
   const canUndo =
     !isComputerThinking &&
     !isGameOver &&
+    !isReviewing &&
     ((turn === playerColor && moves.length >= 2) ||
       (playerColor === 'w' && moves.length === 1));
 
@@ -449,9 +548,9 @@ export default function App() {
     <main className="relative w-full h-full overflow-hidden bg-[#121110]">
       {/* 100% Full-Viewport 3D Chessboard */}
       <ChessViewport
-        chess={chess}
-        boardVersion={boardVersion}
-        lastMoveDetail={lastMoveDetail}
+        chess={displayChess}
+        boardVersion={viewportSyncVersion}
+        lastMoveDetail={isReviewing ? null : lastMoveDetail}
         visualState={visualState}
         cameraPresetRequest={cameraPresetRequest}
         onSquareTap={handleSquareTap}
@@ -466,6 +565,10 @@ export default function App() {
         difficulty={difficulty}
         material={material}
         scoreboard={scoreboard}
+        moveSeconds={moveSeconds}
+        timerMode={timerMode}
+        reviewPly={reviewPly}
+        totalPlies={moves.length}
       />
 
       {/* Collapsible Bottom Control Dock */}
@@ -479,12 +582,15 @@ export default function App() {
         playMode={playMode}
         difficulty={difficulty}
         playerColor={playerColor}
+        timerMode={timerMode}
         onNewGame={handleNewGame}
         onResign={handleResign}
         onResetScoreboard={handleResetScoreboard}
         isGameOver={isGameOver}
         moves={moves}
         material={material}
+        reviewPly={reviewPly}
+        onSelectReviewPly={handleSelectReviewPly}
       />
 
       {/* Pawn Promotion Picker */}
@@ -503,7 +609,7 @@ export default function App() {
         <EndgameModal
           result={gameResult}
           scoreboard={scoreboard}
-          onPlayAgain={() => handleNewGame(playerColor, difficulty)}
+          onPlayAgain={() => handleNewGame(playerColor, difficulty, timerMode)}
           onReviewBoard={() => setShowEndgameModal(false)}
         />
       )}

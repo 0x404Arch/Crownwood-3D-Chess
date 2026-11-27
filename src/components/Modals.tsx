@@ -91,6 +91,8 @@ export function EndgameModal({
       ? 'By Stalemate'
       : result.reason === 'resignation'
       ? 'By Resignation'
+      : result.reason === 'timeout'
+      ? 'By Move Timeout'
       : 'Draw Agreement / Repetition';
 
   const materialSummary =
