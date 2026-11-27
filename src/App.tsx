@@ -80,6 +80,7 @@ export default function App() {
   const [lastMoveDetail, setLastMoveDetail] = useState<Move | null>(null);
   const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
   const [moves, setMoves] = useState<MoveRecord[]>([]);
+  const [redoRounds, setRedoRounds] = useState<MoveRecord[][]>([]);
   const [reviewPly, setReviewPly] = useState<number | null>(null);
   const [pendingPromotion, setPendingPromotion] = useState<PendingPromotion | null>(null);
   const [isComputerThinking, setIsComputerThinking] = useState(false);
@@ -283,6 +284,9 @@ export default function App() {
       setSelectedSquare(null);
       setPendingPromotion(null);
       setReviewPly(null);
+      if (moveObj.color === playerColor) {
+        setRedoRounds([]);
+      }
       setLastMoveDetail(moveObj);
       setMoves((prev) => [
         ...prev,
@@ -293,6 +297,7 @@ export default function App() {
           from: moveObj!.from,
           to: moveObj!.to,
           captured: moveObj!.captured,
+          promotion: moveObj!.promotion as Extract<PieceType, 'q' | 'r' | 'b' | 'n'> | undefined,
           fen: currentChess.fen(),
         },
       ]);
@@ -303,7 +308,7 @@ export default function App() {
       }
       return true;
     },
-    [evaluatePostMove, timerMode]
+    [evaluatePostMove, playerColor, timerMode]
   );
 
   // Trigger Computer AI turn whenever it's the AI's turn in an active match
@@ -461,6 +466,7 @@ export default function App() {
       setReviewPly(null);
       setLastMoveDetail(null);
       setMoves([]);
+      setRedoRounds([]);
       setBoardVersion((v) => v + 1);
 
       const camPreset: CameraPreset = side === 'w' ? 'white' : 'black';
@@ -470,31 +476,86 @@ export default function App() {
     []
   );
 
+  const minPliesForUndo = playerColor === 'w' ? 2 : 3;
+
   const handleUndo = useCallback(() => {
-    if (isComputerThinking || isGameOver || isReviewing || moves.length === 0) return;
+    if (
+      difficulty !== 'casual' ||
+      isComputerThinking ||
+      isGameOver ||
+      isReviewing ||
+      chessRef.current.turn() !== playerColor ||
+      moves.length < minPliesForUndo
+    ) {
+      return;
+    }
+
     const currentChess = chessRef.current;
+    const undoneSlice = moves.slice(moves.length - 2);
+    currentChess.undo();
+    currentChess.undo();
 
-    // Undo Computer's reply + Player's last move (or 1 move if player hasn't received reply)
-    let undoCount = 0;
-    if (currentChess.turn() === playerColor && currentChess.history().length >= 2) {
-      currentChess.undo();
-      currentChess.undo();
-      undoCount = 2;
-    } else if (currentChess.history().length >= 1 && playerColor === 'w') {
-      currentChess.undo();
-      undoCount = 1;
+    setSelectedSquare(null);
+    setPendingPromotion(null);
+    setReviewPly(null);
+    setLastMoveDetail(null);
+    setMoves((prev) => prev.slice(0, prev.length - 2));
+    setRedoRounds((prev) => [...prev, undoneSlice]);
+    setMoveSeconds(timerMode === '30s' ? 30 : timerMode === '60s' ? 60 : 0);
+    setBoardVersion((v) => v + 1);
+    soundEngine.playSelect();
+  }, [difficulty, isComputerThinking, isGameOver, isReviewing, minPliesForUndo, moves, playerColor, timerMode]);
+
+  const handleRedo = useCallback(() => {
+    if (
+      difficulty !== 'casual' ||
+      isComputerThinking ||
+      isGameOver ||
+      isReviewing ||
+      chessRef.current.turn() !== playerColor ||
+      redoRounds.length === 0
+    ) {
+      return;
     }
 
-    if (undoCount > 0) {
-      setSelectedSquare(null);
-      setPendingPromotion(null);
-      setReviewPly(null);
-      setLastMoveDetail(null);
-      setMoves((prev) => prev.slice(0, Math.max(0, prev.length - undoCount)));
-      setBoardVersion((v) => v + 1);
-      soundEngine.playSelect();
+    const roundToReplay = redoRounds[redoRounds.length - 1];
+    const currentChess = chessRef.current;
+    const replayed: MoveRecord[] = [];
+    let lastReplayedMove: Move | null = null;
+
+    for (const step of roundToReplay) {
+      const m = currentChess.move({
+        from: step.from,
+        to: step.to,
+        promotion: step.promotion,
+      });
+      if (!m) break;
+      lastReplayedMove = m;
+      replayed.push({
+        ...step,
+        fen: currentChess.fen(),
+      });
     }
-  }, [isComputerThinking, isGameOver, isReviewing, moves.length, playerColor]);
+
+    if (replayed.length === 0) return;
+
+    setSelectedSquare(null);
+    setPendingPromotion(null);
+    setReviewPly(null);
+    setLastMoveDetail(null);
+    setMoves((prev) => [...prev, ...replayed]);
+    setRedoRounds((prev) => prev.slice(0, prev.length - 1));
+    setMoveSeconds(timerMode === '30s' ? 30 : timerMode === '60s' ? 60 : 0);
+    setBoardVersion((v) => v + 1);
+
+    if (currentChess.inCheck()) {
+      soundEngine.playCheck();
+    } else if (lastReplayedMove?.captured) {
+      soundEngine.playCapture();
+    } else {
+      soundEngine.playMove();
+    }
+  }, [difficulty, isComputerThinking, isGameOver, isReviewing, playerColor, redoRounds, timerMode]);
 
   const handleResign = useCallback(() => {
     if (isGameOver) return;
@@ -538,11 +599,20 @@ export default function App() {
   }, []);
 
   const canUndo =
+    difficulty === 'casual' &&
     !isComputerThinking &&
     !isGameOver &&
     !isReviewing &&
-    ((turn === playerColor && moves.length >= 2) ||
-      (playerColor === 'w' && moves.length === 1));
+    turn === playerColor &&
+    moves.length >= minPliesForUndo;
+
+  const canRedo =
+    difficulty === 'casual' &&
+    !isComputerThinking &&
+    !isGameOver &&
+    !isReviewing &&
+    turn === playerColor &&
+    redoRounds.length > 0;
 
   return (
     <main className="relative w-full h-full overflow-hidden bg-[#121110]">
@@ -577,6 +647,8 @@ export default function App() {
         onSelectPreset={handleSelectPreset}
         canUndo={canUndo}
         onUndo={handleUndo}
+        canRedo={canRedo}
+        onRedo={handleRedo}
         soundEnabled={soundEnabled}
         onToggleSound={handleToggleSound}
         playMode={playMode}

@@ -7,6 +7,7 @@ import {
   ChevronsLeft,
   ChevronsRight,
   RotateCcw,
+  RotateCw,
   SlidersHorizontal,
   Volume2,
   VolumeX,
@@ -30,6 +31,8 @@ interface BottomDockProps {
   onSelectPreset: (preset: CameraPreset) => void;
   canUndo: boolean;
   onUndo: () => void;
+  canRedo: boolean;
+  onRedo: () => void;
   soundEnabled: boolean;
   onToggleSound: () => void;
   playMode: PlayMode;
@@ -62,6 +65,8 @@ export function BottomDock({
   onSelectPreset,
   canUndo,
   onUndo,
+  canRedo,
+  onRedo,
   soundEnabled,
   onToggleSound,
   playMode,
@@ -391,6 +396,9 @@ export function BottomDock({
                     </button>
                   ))}
                 </div>
+                <p className="text-[11px] text-[#8e867c]">
+                  Casual mode enables Undo & Redo move controls.
+                </p>
               </div>
 
               {/* Move Timer */}
@@ -507,16 +515,32 @@ export function BottomDock({
 
           {/* Game & Utility Actions */}
           <div className="flex items-center gap-1 ml-auto">
-            <button
-              type="button"
-              onClick={onUndo}
-              disabled={!canUndo}
-              title="Undo last move"
-              className="min-h-[44px] min-w-[44px] flex items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-[#c8bfb4] hover:text-[#f3efe8] hover:bg-white/5 disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <RotateCcw className="w-4 h-4" />
-              <span className="hidden md:inline">Undo</span>
-            </button>
+            {difficulty === 'casual' && (
+              <>
+                <button
+                  type="button"
+                  onClick={onUndo}
+                  disabled={!canUndo}
+                  title="Undo last move"
+                  aria-label="Undo last move"
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-[#c8bfb4] hover:text-[#f3efe8] hover:bg-white/5 disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span className="hidden md:inline">Undo</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onRedo}
+                  disabled={!canRedo}
+                  title="Redo undone move"
+                  aria-label="Redo undone move"
+                  className="min-h-[44px] min-w-[44px] flex items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-[#c8bfb4] hover:text-[#f3efe8] hover:bg-white/5 disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <RotateCw className="w-4 h-4" />
+                  <span className="hidden md:inline">Redo</span>
+                </button>
+              </>
+            )}
 
             <button
               type="button"

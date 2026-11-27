@@ -1,4 +1,4 @@
-# Gemini 3D Chess
+# Crownwood 3D Chess
 
 A Three.js 3D chess game with Classic Staunton walnut-and-ivory pieces, rotating orbit camera controls, mobile touch ergonomics, Computer AI opponents, live move timer, and material plus match win–loss scoring.
 

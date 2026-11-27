@@ -39,6 +39,7 @@ export interface MoveRecord {
   from: Square;
   to: Square;
   captured?: PieceType;
+  promotion?: Extract<PieceType, 'q' | 'r' | 'b' | 'n'>;
   fen: string;
 }
 
