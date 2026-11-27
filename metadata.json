@@ -1,0 +1,6 @@
+{
+  "name": "Crownwood 3D Chess",
+  "description": "A Classic Staunton walnut-and-ivory 3D chess game built with Three.js featuring intuitive mobile touch controls, rotating orbit camera, Computer AI, and live scoring.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
