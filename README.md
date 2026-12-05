@@ -2,6 +2,8 @@
 
 A Three.js 3D chess game with Classic Staunton walnut-and-ivory pieces, rotating orbit camera controls, mobile touch ergonomics, Computer AI opponents, live move timer, and material plus match win–loss scoring.
 
+![chess](src/assets/chess.png)
+
 ## Get Started
 
 ### Prerequisites
